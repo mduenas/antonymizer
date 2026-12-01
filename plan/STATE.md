@@ -9,7 +9,8 @@ milestone:
 
 ## Next steps
 
-<!-- none yet -->
+- [ ] DUE-84: Android: add UMP consent (GDPR) before ads <!-- proposed -->
+- [ ] DUE-85: Android: clear ads_removed when Remove Ads is refunded <!-- proposed -->
 
 ## Notes
 
