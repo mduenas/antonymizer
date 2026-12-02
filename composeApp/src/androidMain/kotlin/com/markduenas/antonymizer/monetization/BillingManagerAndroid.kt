@@ -136,10 +136,35 @@ class BillingManagerAndroid(
 
         billingClient?.queryPurchasesAsync(params) { billingResult, purchases ->
             if (billingResult.responseCode == BillingClient.BillingResponseCode.OK) {
-                processPurchases(purchases)
+                reconcileExistingPurchases(purchases)
             } else {
                 Log.e(TAG, "Failed to query purchases: ${billingResult.debugMessage}")
             }
+        }
+    }
+
+    private fun reconcileExistingPurchases(purchases: List<Purchase>) {
+        val entitled = hasRemoveAdsEntitlement(
+            purchases.map { purchase ->
+                EntitlementRecord(
+                    productIds = purchase.products,
+                    isPurchased = purchase.purchaseState == Purchase.PurchaseState.PURCHASED,
+                )
+            }
+        )
+
+        if (entitled) {
+            processPurchases(purchases)
+        } else {
+            // Authoritative OK response from Play with no active remove_ads entitlement:
+            // clear local flag so refunded or revoked purchases re-enable ads.
+            scope.launch {
+                settingsStorage.setAdsRemoved(false)
+            }
+            if (_purchaseState.value is PurchaseState.PurchaseSuccess) {
+                _purchaseState.value = PurchaseState.Ready
+            }
+            Log.d(TAG, "No active Remove Ads entitlement found; cleared ads_removed")
         }
     }
 
