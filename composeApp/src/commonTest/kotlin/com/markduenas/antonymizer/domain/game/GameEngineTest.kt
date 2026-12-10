@@ -17,8 +17,8 @@ import kotlin.test.assertTrue
  *
  * Notes on what is and isn't deterministic:
  * - Countdown, timer and transitions use delay(), so they follow virtual time exactly.
- * - The player's response time is read from the wall clock, so an answer submitted at once
- *   takes a few real milliseconds: points are checked as a narrow range, not an exact value.
+ * - The engine's clock is the test scheduler's virtual time, so the player's response time,
+ *   and with it every point total, is exact whatever the machine's speed.
  * - The bot uses the global Random, so bot answers are only checked for consistency, except
  *   where the scores make the outcome certain.
  */
@@ -26,7 +26,7 @@ class GameEngineTest {
 
     private val words = FakeWordRepository()
 
-    private fun TestScope.newEngine() = GameEngine(words, scope = backgroundScope)
+    private fun TestScope.newEngine() = GameEngine(words, scope = backgroundScope, clock = { testScheduler.currentTime })
 
     /** Steps virtual time in 50ms slices until [predicate] holds (states last 1s or more). */
     private fun TestScope.advanceUntil(
@@ -116,7 +116,7 @@ class GameEngineTest {
     }
 
     @Test
-    fun quickCorrectAnswerScoresBasePlusNearlyFullTimeBonus() = runTest {
+    fun instantCorrectAnswerScoresBasePlusFullTimeBonus() = runTest {
         val engine = newEngine()
         startFirstQuestion(engine)
 
@@ -125,9 +125,24 @@ class GameEngineTest {
 
         assertEquals("cold", result.playerAnswer.answer)
         assertTrue(result.playerAnswer.isCorrect)
-        // Streak 0 -> x1.0; 100 base + bonus of 40..50 (answered within the first real second)
-        assertTrue(result.playerAnswer.pointsEarned in 140..150, "points ${result.playerAnswer.pointsEarned}")
-        assertEquals(result.playerAnswer.pointsEarned, result.playerTotalScore)
+        assertEquals(0L, result.playerAnswer.responseTimeMs)
+        // Streak 0 -> x1.0; 100 base + full 50 bonus
+        assertEquals(150, result.playerAnswer.pointsEarned)
+        assertEquals(150, result.playerTotalScore)
+    }
+
+    @Test
+    fun responseTimeIsMeasuredFromTheQuestionStartAndShrinksTheBonus() = runTest {
+        val engine = newEngine()
+        startFirstQuestion(engine)
+
+        advanceTimeBy(1_000); runCurrent()
+        engine.submitAnswer("cold")
+        val result = advanceUntil(engine) { it is GameState.QuestionResult } as GameState.QuestionResult
+
+        assertEquals(1_000L, result.playerAnswer.responseTimeMs)
+        // 100 base + 50 x (1 - 1000/5000) = 140
+        assertEquals(140, result.playerAnswer.pointsEarned)
     }
 
     @Test
@@ -220,8 +235,8 @@ class GameEngineTest {
     fun streakGrowsWithCorrectAnswersAndMultipliesPoints() = runTest {
         val engine = newEngine()
         startFirstQuestion(engine)
-        val points = mutableListOf<Int>()
         val streaks = mutableListOf<Int>()
+        val answers = mutableListOf<PlayerAnswer>()
 
         repeat(3) { index ->
             val active = advanceUntil(engine) {
@@ -230,14 +245,19 @@ class GameEngineTest {
             streaks += active.playerStreak
             engine.submitAnswer(active.question.correctAnswer)
             val result = advanceUntil(engine) { it is GameState.QuestionResult } as GameState.QuestionResult
-            points += result.playerAnswer.pointsEarned
+            answers += result.playerAnswer
         }
 
         assertEquals(listOf(0, 1, 2), streaks)
+        // Questions after the first start when the bot's random answer time plus 2s has passed,
+        // so the helper's 50ms steps reach them up to 49ms late: the bonus follows that exact
+        // virtual response time.
+        assertTrue(answers.all { it.responseTimeMs in 0 until STEP_MS }, "answers $answers")
         // The multiplier uses the streak before this answer: x1.0, x1.0, then x1.5
-        assertTrue(points[0] in 140..150, "points $points")
-        assertTrue(points[1] in 140..150, "points $points")
-        assertTrue(points[2] in 210..225, "points $points")
+        val expected = listOf(1.0f, 1.0f, 1.5f).zip(answers) { multiplier, answer ->
+            ((100 + (50 * (1 - answer.responseTimeMs / 5_000.0)).toInt()) * multiplier).toInt()
+        }
+        assertEquals(expected, answers.map { it.pointsEarned })
     }
 
     @Test
@@ -260,9 +280,10 @@ class GameEngineTest {
 
     @Test
     fun answeringEveryQuestionInstantlyWinsTheMatchFiveRoundsToNil() = runTest {
-        // A correct answer within a real second earns at least (100 + 40) x m, while the Easy
-        // bot answers after 3s or more, for at most (100 + 20) x m with a streak no longer than
-        // the player's, so the player wins every round whatever the bot does.
+        // Each answer goes in on the first 50ms step after its question appears, so it earns at
+        // least (100 + 49) x m, while the Easy bot answers after 3s or more, for at most
+        // (100 + 20) x m with a streak no longer than the player's, so the player wins every
+        // round whatever the bot does.
         val engine = newEngine()
         engine.startMatch(BotDifficulty.EASY, "Ada")
         engine.beginMatch()
@@ -292,7 +313,9 @@ class GameEngineTest {
         // The answer streak carries across rounds
         assertEquals(50, result.longestStreak)
         assertEquals(1f, result.accuracy)
-        assertTrue(result.fastestAnswer in 0L..1_000L)
+        // The first question starts on a step boundary (after the 3s countdown), so its answer
+        // takes 0ms of virtual time
+        assertEquals(0L, result.fastestAnswer)
         assertEquals(listOf(1, 2, 3, 4, 5), roundsCompleted.map { it.roundResult.roundNumber })
         assertEquals((1..5).toList(), roundsCompleted.map { it.playerRoundsWon })
         // Five rounds of ten questions, each drawing a fresh set of words
