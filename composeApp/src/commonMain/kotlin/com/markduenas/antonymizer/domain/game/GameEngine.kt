@@ -5,6 +5,7 @@ import com.markduenas.antonymizer.data.model.BotDifficulty
 import com.markduenas.antonymizer.data.repository.WordRepository
 import com.markduenas.antonymizer.domain.bot.BotBehavior
 import com.markduenas.antonymizer.domain.bot.BotDecision
+import com.markduenas.antonymizer.util.currentTimeMillis
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -16,7 +17,8 @@ import kotlinx.coroutines.launch
 class GameEngine(
     private val wordRepository: WordRepository,
     private val scoringEngine: ScoringEngine = ScoringEngine(),
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    private val clock: () -> Long = { currentTimeMillis() }
 ) {
     private val _gameState = MutableStateFlow<GameState>(GameState.Idle)
     val gameState: StateFlow<GameState> = _gameState.asStateFlow()
@@ -120,7 +122,7 @@ class GameEngine(
 
     private fun startQuestion() {
         val question = questions[currentQuestion]
-        questionStartTime = currentTimeMillis()
+        questionStartTime = clock()
         playerAnswer = null
         botDecision = null
 
@@ -183,7 +185,7 @@ class GameEngine(
     fun submitAnswer(answer: String) {
         if (playerAnswer != null) return
 
-        val responseTime = currentTimeMillis() - questionStartTime
+        val responseTime = clock() - questionStartTime
         val currentState = _gameState.value as? GameState.QuestionActive ?: return
         val isCorrect = answer == currentState.question.correctAnswer
 
@@ -395,9 +397,5 @@ class GameEngine(
         playerAnswer = null
         botDecision = null
         isProcessingQuestionEnd = false
-    }
-
-    private fun currentTimeMillis(): Long {
-        return com.markduenas.antonymizer.util.currentTimeMillis()
     }
 }
